@@ -159,12 +159,12 @@ struct TripExpenseEditor: View {
                                     Text("Tax, tip & fees").font(.caption).foregroundStyle(.secondary)
                                     FeeToggleBar(selection: $expense.fees)
                                 }
-                                if let receipt = session.receipt, !receipt.discounts.isEmpty {
-                                    Text("Discounts").font(.caption).foregroundStyle(.secondary)
+                                if let receipt = session.receipt, receipt.discounts.contains(where: { $0.discountScope == nil }) {
+                                    Text("Unlinked discounts").font(.caption).foregroundStyle(.secondary)
                                     FeeToggleBar(selection: $expense.discounts, accent: .splitViolet)
                                 }
                             }
-                            Text("Assign each item. Proportional fees and discounts follow the assigned item subtotals.").font(.caption)
+                            Text("Item discounts follow their linked items. Whole-bill discounts follow remaining item costs. Proportional fees follow item subtotals.").font(.caption)
                             } else {
                                 Button("Use a quick amount instead") {
                                     if let total = session.receipt?.grandTotal, total > 0 {

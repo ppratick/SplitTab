@@ -156,7 +156,9 @@ final class SplitSessionViewModel {
         case .tax, .tip, .fee:
             r.surcharges.append(item)
         case .discount:
-            r.discounts.append(item)
+            var discount = item
+            if discount.discountScope == nil { discount.discountScope = .needsReview }
+            r.discounts.append(discount)
         }
         _ = saveEditedReceipt(r)
     }
@@ -179,6 +181,10 @@ final class SplitSessionViewModel {
         r.items.removeAll { $0.id == item.id }
         r.surcharges.removeAll { $0.id == item.id }
         r.discounts.removeAll { $0.id == item.id }
+        for index in r.discounts.indices where (r.discounts[index].discountItemIDs ?? []).contains(item.id) {
+            r.discounts[index].discountScope = .needsReview
+            r.discounts[index].discountItemIDs = nil
+        }
         if saveEditedReceipt(r) { assignments.removeValue(forKey: item.id) }
     }
 

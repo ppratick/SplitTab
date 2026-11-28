@@ -42,7 +42,7 @@ struct ResultsView: View {
                             if let receipt, !receipt.surcharges.isEmpty {
                                 feeToggleSection
                             }
-                            if let receipt, !receipt.discounts.isEmpty {
+                            if let receipt, receipt.discounts.contains(where: { $0.discountScope == nil }) {
                                 discountToggleSection
                             }
                         }
@@ -193,7 +193,7 @@ struct ResultsView: View {
 
     private var discountToggleSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Discount Distribution")
+            Text("Unlinked Discount Distribution")
                 .font(.system(.caption, design: .rounded, weight: .bold))
                 .foregroundStyle(.white.opacity(0.4))
                 .padding(.leading, 4)

@@ -206,9 +206,53 @@ enum TripMath {
         for index in 0..<Int(remainder) { units[order[index]] += 1 }
         return Dictionary(uniqueKeysWithValues: ids.indices.map { (ids[$0], total < 0 ? -units[$0] : units[$0]) })
     }
+    /// Item promotions run first; bill discounts then follow the remaining item costs.
+    static func discountShares(_ receipt: ReceiptData, ids: [UUID], assignments: ItemAssignments,
+                               distribution: FeeDistribution, currency: String, evenly: Bool = false) throws -> [UUID: Int64] {
+        guard !receipt.hasUnresolvedDiscounts else { throw TripIssue("Choose what each discount applies to in Review Receipt.") }
+        if evenly {
+            return try allocate(TripCurrency.minor(receipt.discountTotal, currency), ids: ids, weights: ids.map { _ in 1 })
+        }
+        var remaining: [UUID: [UUID: Int64]] = [:]
+        for item in receipt.items {
+            let selected = ids.filter { assignments[item.id]?.contains($0) == true }
+            guard !selected.isEmpty else { throw TripIssue("Assign every item before distributing discounts.") }
+            remaining[item.id] = try allocate(TripCurrency.minor(item.amount, currency), ids: selected, weights: selected.map { _ in 1 })
+        }
+        let originalWeights = ids.map { id in Decimal(remaining.values.reduce(Int64(0)) { $0 + $1[id, default: 0] }) }
+        var result = Dictionary(uniqueKeysWithValues: ids.map { ($0, Int64(0)) })
+        let ordered = receipt.discounts.filter { $0.discountScope == .items } + receipt.discounts.filter { $0.discountScope == .wholeBill }
+        for discount in ordered {
+            let amount = try TripCurrency.minor(discount.amount, currency)
+            guard amount <= 0 else { throw TripIssue("Discount amounts must be negative.") }
+            let eligible = receipt.items.filter { discount.discountScope != .items || (discount.discountItemIDs ?? []).contains($0.id) }
+            let weights = eligible.map { Decimal(remaining[$0.id, default: [:]].values.reduce(0, +)) }
+            if amount == 0 { continue }
+            guard -Decimal(amount) <= weights.reduce(0, +) else { throw TripIssue("A discount exceeds the remaining price of its items. Check what it applies to.") }
+            let itemParts = try allocate(amount, ids: eligible.map(\.id), weights: weights)
+            for item in eligible {
+                guard let value = itemParts[item.id], value != 0 else { continue }
+                let balances = remaining[item.id, default: [:]]
+                let selected = ids.filter { balances[$0, default: 0] > 0 }
+                let parts = try allocate(value, ids: selected, weights: selected.map { Decimal(balances[$0, default: 0]) })
+                for (id, share) in parts {
+                    result[id, default: 0] += share
+                    remaining[item.id, default: [:]][id, default: 0] += share
+                }
+            }
+        }
+        // Preserve the original aggregate allocation and rounding for older receipts.
+        let legacyTotal = receipt.discounts.filter { $0.discountScope == nil }.reduce(Decimal(0)) { $0 + $1.amount }
+        let legacyWeights = distribution == .even || originalWeights.reduce(0, +) == 0 ? ids.map { _ in Decimal(1) } : originalWeights
+        let legacyParts = try allocate(TripCurrency.minor(legacyTotal, currency), ids: ids, weights: legacyWeights)
+        for (id, share) in legacyParts { result[id, default: 0] += share }
+        return result
+    }
+
     static func shares(_ e: TripExpense, currency: String) throws -> [UUID: Int64] {
         let ids = e.participants
         guard e.amount > 0, e.amount <= 1_000_000_000_000, !ids.isEmpty, Set(ids).count == ids.count else { throw TripIssue("Enter a positive total and select who shares it.") }
+        guard e.receipt?.hasUnresolvedDiscounts != true else { throw TripIssue("Choose what each discount applies to in Review Receipt.") }
         switch e.mode {
         case .equal: return try allocate(e.amount, ids: ids, weights: ids.map { _ in 1 })
         case .exact:
@@ -239,11 +283,13 @@ enum TripMath {
                 for (id, share) in shares { result[id, default: 0] += share }
             }
             let base = result
-            for (total, distribution) in [(r.surchargeTotal, e.fees), (r.discountTotal, e.discounts)] {
+            for (total, distribution) in [(r.surchargeTotal, e.fees)] {
                 let weights = ids.map { distribution == .even || base.values.reduce(0, +) == 0 ? Decimal(1) : Decimal(base[$0]!) }
                 let parts = try allocate(TripCurrency.minor(total, currency), ids: ids, weights: weights)
                 for (id, share) in parts { result[id, default: 0] += share }
             }
+            let discounts = try discountShares(r, ids: ids, assignments: e.assignments, distribution: e.discounts, currency: currency)
+            for (id, share) in discounts { result[id, default: 0] += share }
             guard result.values.allSatisfy({ $0 >= 0 }), result.values.reduce(0, +) == e.amount else { throw TripIssue("This discount allocation makes a share negative. Adjust its distribution or items.") }
             return result
         }

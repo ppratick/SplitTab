@@ -29,7 +29,8 @@ struct SplitCalculator {
                                   weights: mode == .even || distribution == .even || weights.reduce(0, +) == 0 ? ids.map { _ in 1 } : weights)
         }
         let fees = try extras(receipt.surchargeTotal, distribution: feeDistribution)
-        let discounts = try extras(receipt.discountTotal, distribution: discountDistribution)
+        let discounts = try TripMath.discountShares(receipt, ids: ids, assignments: effective,
+            distribution: discountDistribution, currency: currency, evenly: mode == .even)
         return SplitResult(personResults: people.map { p in
             PersonResult(id: p.id, name: p.name, avatarColorIndex: p.colorIndex,
                          assignedItems: mode == .even ? [] : lists[p.id] ?? [],

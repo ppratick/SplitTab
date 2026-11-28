@@ -26,6 +26,14 @@ struct ReceiptData: Equatable, Codable {
         discounts.reduce(0) { $0 + $1.amount }
     }
 
+    var hasUnresolvedDiscounts: Bool {
+        discounts.contains { discount in
+            discount.discountScope == .needsReview ||
+            (discount.discountScope == .items && ((discount.discountItemIDs ?? []).isEmpty ||
+                !Set(discount.discountItemIDs ?? []).isSubset(of: Set(items.map(\.id)))))
+        }
+    }
+
     var grandTotal: Decimal {
         itemSubtotal + surchargeTotal + discountTotal
     }
@@ -179,6 +187,34 @@ extension ReceiptData {
             }
         }
         var receipt = ReceiptData(items: lines("items", category: .item), surcharges: lines("fees", category: .fee), discounts: lines("discounts", category: .discount), merchantName: parsed["merchant_name"] as? String, parsedTotal: number(parsed["total"]))
+        // Resolve model-provided references against the original JSON array, never names.
+        let rawItems = parsed["items"] as? [[String: Any]] ?? []
+        var itemReferences: [String: UUID] = [:]
+        var duplicateReferences: Set<String> = []
+        var index = 0
+        for entry in rawItems {
+            guard let name = entry["name"] as? String, !name.isEmpty,
+                  let price = number(entry["price"]), price > 0 else { continue }
+            if let reference = entry["ref"] as? String, !reference.isEmpty {
+                if itemReferences[reference] != nil { duplicateReferences.insert(reference) }
+                itemReferences[reference] = receipt.items[index].id
+            }
+            index += 1
+        }
+        let rawDiscounts = (parsed["discounts"] as? [[String: Any]] ?? []).filter {
+            ($0["name"] as? String).map { !$0.isEmpty } == true && (number($0["price"]) ?? 0) > 0
+        }
+        for index in receipt.discounts.indices {
+            let entry = rawDiscounts[index]
+            let scope = (entry["scope"] as? String).flatMap(DiscountScope.init(rawValue:)) ?? .needsReview
+            let references = entry["item_refs"] as? [String] ?? []
+            let resolved = references.compactMap { itemReferences[$0] }
+            let valid = !references.isEmpty && resolved.count == references.count &&
+                Set(references).count == references.count && duplicateReferences.isDisjoint(with: references)
+            receipt.discounts[index].discountScope = scope == .items && !valid ? .needsReview : scope
+            receipt.discounts[index].discountItemIDs = scope == .items && valid ? resolved : nil
+            receipt.discounts[index].sourcePercent = number(entry["percent"])
+        }
         receipt.currencyCode = normalizedCurrency(parsed["currency"] as? String)
         for (key, category) in [("tax", LineItemCategory.tax), ("tip", .tip)] {
             if let value = number(parsed[key]), value > 0 {

@@ -3,6 +3,23 @@ import Security
 
 /// Personal-device credentials are kept out of source, preferences, and trip backups.
 enum ReceiptAPIConfiguration {
+    enum Model: String, CaseIterable, Identifiable {
+        case luna = "gpt-6-luna"
+        case sol = "gpt-6.2-sol"
+
+        var id: String { rawValue }
+        var name: String { self == .luna ? "GPT-6 Luna" : "GPT-6.2 Sol" }
+        var reasoningEffort: String { self == .luna ? "none" : "low" }
+        var detail: String {
+            self == .luna ? "Fast, lower-cost receipt scanning." : "More capable, with a higher API cost."
+        }
+    }
+
+    static let modelPreferenceKey = "receiptScanningModel"
+    static var selectedModel: Model {
+        Model(rawValue: UserDefaults.standard.string(forKey: modelPreferenceKey) ?? "") ?? .luna
+    }
+
     static let endpoint = URL(string: "https://api.openai.com/v1/chat/completions")!
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,

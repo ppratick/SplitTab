@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ReceiptSettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(ReceiptAPIConfiguration.modelPreferenceKey) private var model: ReceiptAPIConfiguration.Model = .luna
     @State private var key = ""
     @State private var hasSavedKey = false
     @State private var error: String?
@@ -16,6 +17,21 @@ struct ReceiptSettingsView: View {
                         Text("Receipt scanning")
                             .font(.system(.subheadline, design: .rounded, weight: .semibold))
                             .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 12) {
+                            Picker("AI model", selection: $model) {
+                                ForEach(ReceiptAPIConfiguration.Model.allCases) { option in
+                                    Text(option.name).tag(option)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .accessibilityIdentifier("settings.receiptModel")
+                            Text(model.detail)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(20)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.splitCard, in: RoundedRectangle(cornerRadius: 20))
                         VStack(alignment: .leading, spacing: 20) {
                             Label(hasSavedKey ? "Key saved on this device" : "No saved key", systemImage: hasSavedKey ? "checkmark.shield" : "key")
                                 .foregroundStyle(.secondary)

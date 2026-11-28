@@ -10,6 +10,7 @@ struct ReceiptReviewView: View {
     @State private var conversionRate = ""
     @State private var conversionError: String?
     @State private var invalidItems: Set<UUID> = []
+    @State private var editingDiscount: LineItem?
 
     private var receipt: ReceiptData { session.receipt ?? .empty }
     private var originalReceipt: ReceiptData { receipt.editableReceipt }
@@ -59,6 +60,10 @@ struct ReceiptReviewView: View {
                         Text("Enter an item name and a valid positive price before continuing.")
                             .font(.caption).foregroundStyle(Color.splitWarn)
                     }
+                    if originalReceipt.hasUnresolvedDiscounts {
+                        Text("Choose what each highlighted discount applies to before continuing.")
+                            .font(.caption).foregroundStyle(Color.splitWarn)
+                    }
                     Section { addItemButton.padding(.vertical, 4).listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden) }
 
             }
@@ -82,7 +87,12 @@ struct ReceiptReviewView: View {
                 }
                 .font(.system(.body, design: .rounded, weight: .semibold))
                 .foregroundStyle(Color.splitAccent)
-                .disabled((receipt.items.isEmpty && receipt.surcharges.isEmpty) || !invalidItems.isEmpty)
+                .disabled((receipt.items.isEmpty && receipt.surcharges.isEmpty) || !invalidItems.isEmpty || originalReceipt.hasUnresolvedDiscounts)
+            }
+        }
+        .sheet(item: $editingDiscount) { discount in
+            DiscountScopeEditor(discount: discount, items: originalReceipt.items, currency: originalCurrency) { updated in
+                if session.updateLineItem(updated) { editingDiscount = nil }
             }
         }
         .sheet(isPresented: $showCurrency) {
@@ -266,7 +276,7 @@ struct ReceiptReviewView: View {
             ForEach(items) { item in
                 LineItemRow(
                     item: item,
-                    baseAmount: originalReceipt.itemSubtotal,
+                    baseAmount: percentageBase(for: item),
                     convertedAmount: session.pendingReceiptCurrency == nil && calculatedCurrency != nil ? (receipt.items + receipt.surcharges + receipt.discounts).first { $0.id == item.id }?.amount : nil,
                     convertedCurrency: calculatedCurrency,
                     onUpdate: { session.updateLineItem($0) },
@@ -283,6 +293,23 @@ struct ReceiptReviewView: View {
                         session.deleteLineItem(item)
                     }.tint(.red)
                 }
+                if item.category == .discount {
+                    Button { editingDiscount = item } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Applies to: \(discountScopeText(item))")
+                                if item.discountScope == .wholeBill {
+                                    Text("Shared in proportion to item costs after item promotions.").font(.caption)
+                                }
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption)
+                        }
+                        .foregroundStyle(item.discountScope == .needsReview ? Color.splitWarn : Color.splitViolet)
+                    }
+                    .accessibilityIdentifier("receipt.discountScope.\(item.id)")
+                    .listRowBackground(Color.splitCard)
+                }
             }
         } header: {
             HStack {
@@ -292,6 +319,30 @@ struct ReceiptReviewView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }.font(.system(.subheadline, design: .rounded, weight: .semibold)).textCase(nil)
         }
+    }
+
+    private func discountScopeText(_ discount: LineItem) -> String {
+        switch discount.discountScope {
+        case .wholeBill: return "Whole bill"
+        case .items:
+            let names = originalReceipt.items.filter { (discount.discountItemIDs ?? []).contains($0.id) }.map(\.name)
+            return names.isEmpty ? "Choose items" : names.joined(separator: ", ")
+        case .needsReview: return "Choose items or whole bill"
+        case nil: return "Existing even/proportional setting"
+        }
+    }
+
+    private func percentageBase(for item: LineItem) -> Decimal {
+        if item.discountScope == .items {
+            return originalReceipt.items.filter { (item.discountItemIDs ?? []).contains($0.id) }.reduce(0) { $0 + $1.amount }
+        }
+        if item.discountScope == .wholeBill {
+            let promotions = originalReceipt.discounts.filter { $0.discountScope == .items }.reduce(Decimal(0)) { $0 + $1.amount }
+            let earlierBillDiscounts = originalReceipt.discounts.prefix { $0.id != item.id }
+                .filter { $0.discountScope == .wholeBill }.reduce(Decimal(0)) { $0 + $1.amount }
+            return max(0, originalReceipt.itemSubtotal + promotions + earlierBillDiscounts)
+        }
+        return originalReceipt.itemSubtotal
     }
 
     private var emptyState: some View {
@@ -351,7 +402,74 @@ struct ReceiptReviewView: View {
             )
         }
         .buttonStyle(.plain)
-        .disabled((receipt.items.isEmpty && receipt.surcharges.isEmpty) || !invalidItems.isEmpty)
+        .disabled((receipt.items.isEmpty && receipt.surcharges.isEmpty) || !invalidItems.isEmpty || originalReceipt.hasUnresolvedDiscounts)
         .padding(.top, 4)
+    }
+}
+
+private struct DiscountScopeEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let discount: LineItem
+    let items: [LineItem]
+    let currency: String
+    let onSave: (LineItem) -> Void
+    @State private var scope: DiscountScope
+    @State private var selected: Set<UUID>
+
+    init(discount: LineItem, items: [LineItem], currency: String, onSave: @escaping (LineItem) -> Void) {
+        self.discount = discount
+        self.items = items
+        self.currency = currency
+        self.onSave = onSave
+        _scope = State(initialValue: discount.discountScope ?? .needsReview)
+        _selected = State(initialValue: Set(discount.discountItemIDs ?? []))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(discount.name) {
+                    Picker("Applies to", selection: $scope) {
+                        Text("Choose scope").tag(DiscountScope.needsReview)
+                        Text("Specific items").tag(DiscountScope.items)
+                        Text("Whole bill").tag(DiscountScope.wholeBill)
+                    }
+                    Text("The discount amount stays \(TripCurrency.formatDecimal(abs(discount.amount), currency)).")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if scope == .items {
+                    Section {
+                        ForEach(items) { item in
+                            Toggle(isOn: Binding(get: { selected.contains(item.id) }, set: { enabled in
+                                if enabled { selected.insert(item.id) } else { selected.remove(item.id) }
+                            })) {
+                                Text("\(item.name) · \(TripCurrency.formatDecimal(item.amount, currency))")
+                            }
+                        }
+                    } header: { Text("Eligible items") } footer: {
+                        Text("For buy one, get one free, select both units. Savings follow whoever shares these items.")
+                    }
+                } else if scope == .wholeBill {
+                    Text("Shared proportionally across item costs after item promotions. If some products are excluded, choose Specific items.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .tripStyle()
+            .navigationTitle("Discount applies to")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        var updated = discount
+                        updated.discountScope = scope
+                        updated.discountItemIDs = scope == .items ? items.filter { selected.contains($0.id) }.map(\.id) : nil
+                        onSave(updated)
+                    }.disabled(scope == .needsReview || (scope == .items && selected.isEmpty))
+                }
+            }
+        }
+        .tint(Color.splitAccent)
+        .preferredColorScheme(.dark)
     }
 }
